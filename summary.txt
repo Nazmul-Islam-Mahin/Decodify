@@ -1,0 +1,382 @@
+DECODIFY STARTER — PROJECT & SOURCE SUMMARY
+===========================================
+
+1. PROJECT & DOCS OVERVIEW
+--------------------------
+Decodify is a 2D Phaser 3 + TypeScript + Vite platformer starter kit for the "Decode December: Online Preliminary Hackathon".
+- Stack: Phaser 3.90.0 (Arcade Physics, 960x540 internal resolution, pixelArt: true, Scale.FIT), TypeScript 5.9, Vite 8, Vitest, Playwright.
+- Ignored in this summary per request: /scripts, /public, /tests, /node_modules.
+- Scene flow: BootScene (loads tuning overrides + generates runtime canvas art) -> PreloadScene (optional external assets + registers animations) -> TitleScene -> LevelSelectScene -> GameScene (+ parallel HudScene, PauseScene overlay) -> ResultScene.
+- Key architectural contracts from /docs:
+  * Problem Statement (docs/Decodify_Problem_Statement.pdf): Keep the "Decodify" name across TitleScene, index.html, package.json, and README.md; keep the `U` unlock-all judge shortcut in LevelSelectScene; never hardcode API keys or commit .env.local; pass `npm run check`.
+  * Level Format (docs/LEVEL_FORMAT.md): Levels are JSON files with a rectangular ASCII `map`, a `legend` mapping single chars to `'solid' | 'oneway' | 'spike' | 'spring'` ('.', ' ', '_' are empty), `playerStart`, and `objects` placed in tile units. `validateLevel` enforces structural rules.
+  * Extending & Challenges (docs/EXTENDING.md, docs/CHALLENGES.md): Data-driven entity registry (`src/content/index.ts`), hero customization (`src/content/player.ts`, `Player.tryAirJump()`), custom enemies (`Enemy` subclass + `scene.groups.enemies.add(this)`), themes (`src/config/theme.ts`), and decoupled HUD via `EventBus`.
+  * Assets & Characters (docs/ASSETS.md, docs/CHARACTERS.md): Ships with zero external assets (all art drawn at runtime in `src/core/textures.ts`) and ships silent by default (optional audio in `public/audio/`). Hero spritesheets follow an 8-frame 256x32 strip (`idle | run x4 | jump | fall | hurt`).
+  * Physics Tuning (docs/TUNING.md): All movement feel numbers live in mutable `TUNING` (`src/config/physics.ts`), live-editable via `~` (`TuningPanel`) and persisted under `decodify.tuning.v1`.
+  * Optional AI Track (docs/AI.md): `src/ai/client.ts` provides `ask`, `askJson`, and `askLines` (25s timeout) routed through Vite's `/llm` proxy. Unused by default; any AI integration must never await inside the game loop, must validate outputs, and must degrade cleanly when offline.
+
+
+2. HIERARCHICAL SUMMARY OF src/
+-------------------------------
+
+src/
+├── main.ts
+│   Summary: Application entry point that configures and boots the Phaser.Game instance, imports entity registrations as a side effect, registers all scenes, and exposes `window.__DECODIFY__`.
+│   Functions: None (top-level Phaser configuration and initialization only).
+│
+├── types.ts
+│   Summary: Shared, Phaser-free TypeScript data types (`TileKind`, `LevelDef`, `SpawnSpec`, `Theme`, `GameEvents`, `RunResult`) used across gameplay, the level validator, and Node unit tests.
+│   Functions: None (types and interfaces only).
+│
+├── ai/
+│   └── client.ts
+│       Summary: Optional OpenAI-compatible `/v1` HTTP client (unused by default) designed for FreeLLMAPI or compatible endpoints with safe `null` fallbacks.
+│       Functions:
+│         - env(key): Reads a non-empty string environment variable from `import.meta.env`, returning `undefined` if absent or empty.
+│         - aiConfig(): Resolves `AiConfig` (`baseUrl`, `apiKey`, `model`) from Vite env variables with defaults (`/llm/v1`, `''`, `'auto'`).
+│         - ask(prompt, options): Sends a chat completion POST request with a 25 s abort timeout and returns trimmed text or `null` on any failure.
+│         - askJson(prompt, guard, options): Requests JSON-only output via `ask`, strips markdown code fences, parses JSON, and validates the result with `guard`.
+│         - askLines(prompt, options): Calls `ask` and splits the reply into trimmed, non-empty dialogue lines with list bullets/numbers stripped.
+│
+├── config/
+│   ├── game.ts
+│   │   Summary: Global constants for canvas dimensions, tile size, fonts, render depth layers (`DEPTH`), scene keys (`SCENES`), and `localStorage` keys.
+│   │   Functions: None (constants only).
+│   │
+│   ├── physics.ts
+│   │   Summary: Mutable `TUNING` physics parameters, `TUNING_META` bounds/steps for the live tuning panel, and `localStorage` persistence helpers.
+│   │   Functions:
+│   │     - loadTuningOverrides(): Reads saved tuning JSON from `localStorage` (`decodify.tuning.v1`) and applies valid numeric overrides to `TUNING`.
+│   │     - saveTuningOverrides(): Persists only `TUNING` values that differ from defaults to `localStorage`.
+│   │     - resetTuning(): Restores all `TUNING` properties to their default values and deletes the stored overrides key.
+│   │
+│   └── theme.ts
+│       Summary: Defines named colour palettes (`THEMES`: `meadow`, `cave`, `dusk`) for sky, parallax hills, clouds, and accents.
+│       Functions:
+│         - resolveTheme(name): Returns the `Theme` matching `name`, falling back to `THEMES.meadow` if omitted or unknown.
+│
+├── content/
+│   ├── index.ts
+│   │   Summary: Registers all built-in level entity factories (`coin`, `enemy.walker`, `goal`, `platform.moving`, `npc.keeper`) with the global registry and serves as the extension point for custom entities.
+│   │   Functions: None (top-level `registerEntity` calls and factory arrow functions).
+│   │
+│   └── player.ts
+│       Summary: Defines `PLAYER_SPEC` (texture key, collision box, animation frame indices, run framerate) and the hero factory used by `GameScene`.
+│       Functions:
+│         - createPlayer(scene, x, y): Instantiates and returns the hero (`Player` or a custom subclass) at pixel coordinates `(x, y)` using `PLAYER_SPEC`.
+│
+├── core/
+│   ├── EventBus.ts
+│   │   Summary: Typed global publish/subscribe event bus (`bus`) enabling decoupled communication between scenes and systems (e.g., `GameScene` -> `HudScene`).
+│   │   Functions:
+│   │     - EventBus.on(event, handler): Subscribes a listener to `event` and returns an unsubscribe function.
+│   │     - EventBus.once(event, handler): Subscribes a one-time listener that unsubscribes itself before invoking `handler`.
+│   │     - EventBus.off(event, handler): Removes a registered listener from the event's handler set.
+│   │     - EventBus.emit(event, payload): Invokes a snapshot of all listeners currently registered for `event` with `payload`.
+│   │     - EventBus.clear(): Removes all registered listeners across all events (primarily for tests).
+│   │
+│   ├── Registry.ts
+│   │   Summary: Data-driven entity factory registry mapping string `type` names in level JSON to Phaser `GameObject` constructors.
+│   │   Functions:
+│   │     - registerEntity(type, factory): Associates a string `type` with a factory function, warning in dev mode on duplicate registration.
+│   │     - hasEntity(type): Returns `true` if a factory is registered for `type`.
+│   │     - registeredTypes(): Returns a sorted list of all registered entity type strings.
+│   │     - createEntity(scene, spec): Instantiates an object via the factory for `spec.type`, or logs a warning and returns `null` if unknown.
+│   │     - clearRegistry(): Clears all registered factories (used in unit tests).
+│   │
+│   ├── animations.ts
+│   │   Summary: Builds Phaser sprite animations for the player (driven by `PlayerSpec`) and the built-in walker enemy.
+│   │   Functions:
+│   │     - registerAnimations(scene, spec): Registers `player-idle`, `player-run`, `player-jump`, `player-fall`, `player-hurt`, and `walker-walk` animations.
+│   │     - create(scene, key, frames, frameRate, repeat): Helper that registers an animation in `scene.anims` only if `key` does not already exist.
+│   │
+│   ├── background.ts
+│   │   Summary: Procedurally renders a theme-coloured sky, pinned sun/moon, and three parallax shape layers (clouds, far hills, near hills).
+│   │   Functions:
+│   │     - createBackground(scene, theme, widthPx): Sets the camera sky colour and draws fixed and parallax `Graphics` backdrop layers scaled to `widthPx`.
+│   │
+│   └── textures.ts
+│       Summary: Generates all built-in pixel/vector textures at boot via Canvas 2D (`TEX` keys) so the starter runs with zero external image files.
+│       Functions:
+│         - makeCanvas(scene, key, width, height, draw): Creates an unsmoothed canvas texture if `key` doesn't exist, invokes `draw(ctx)`, and refreshes it.
+│         - rounded(ctx, x, y, w, h, r): Traces a rounded rectangle path on a 2D canvas context.
+│         - circle(ctx, x, y, r): Traces a closed circle path on a 2D canvas context.
+│         - drawDirt(ctx): Draws the 32x32 dirt tile with subtle banding, seeded speckles, and border.
+│         - drawGrassTop(ctx): Draws the 32x32 grass-topped dirt tile by layering grass and blades over `drawDirt`.
+│         - drawOneway(ctx): Draws the 32x32 thin one-way wooden platform tile.
+│         - drawSpike(ctx): Draws the 32x32 floor spike hazard tile with a dark base and four metallic triangles.
+│         - drawSpring(ctx): Draws the 32x32 bounce pad with base, coil, and top plate.
+│         - drawPlatform(ctx): Draws the 96x24 moving platform texture with rounded edges and rivets.
+│         - drawCoin(ctx): Draws the 24x24 collectible coin with shading and shine arc.
+│         - drawGoal(ctx): Draws the 32x96 bottom-anchored goal flagpole with finial and triangular flag.
+│         - drawNpc(ctx): Draws the 32x32 friendly robot NPC sprite.
+│         - drawWalker(ctx): Draws the 64x32 two-frame walker enemy strip using an inner `frame` helper.
+│         - drawHero(ctx): Draws the 256x32 eight-frame hero strip (idle, 4x run, jump, fall, hurt) using an inner `drawFrame` helper.
+│         - createGameTextures(scene): Generates all built-in game textures and slices the hero and walker strips into frames.
+│         - addStripFrames(scene, key, count, size): Slices a horizontal spritesheet texture into `count` square frames of `size`x`size`.
+│
+├── data/
+│   └── legend.ts
+│       Summary: Defines empty map characters (`EMPTY_CHARS`), valid `TILE_KINDS`, and pure helpers for resolving map characters and dimensions.
+│       Functions:
+│         - kindForChar(level, char): Resolves a map character to its `TileKind` from `level.legend`, or returns `null` for empty characters.
+│         - levelWidth(level): Returns the level width in tiles from the length of `level.map[0]`.
+│         - levelHeight(level): Returns the level height in tiles (`level.map.length`).
+│
+├── entities/
+│   ├── Coin.ts
+│   │   Summary: Collectible coin entity with a gentle bobbing tween and a pop-and-fade collection animation; joins `scene.groups.coins`.
+│   │   Functions:
+│   │     - Coin.constructor(scene, x, y): Creates the coin sprite, configures a gravity-free immovable body, adds it to `scene.groups.coins`, and starts bobbing.
+│   │     - Coin.collect(): Marks the coin collected, disables its physics body, plays a rise/scale/fade tween, and destroys it (`false` if already collected).
+│   │
+│   ├── Enemy.ts
+│   │   Summary: Abstract base class for stompable enemies providing physics setup, `preUpdate` tick dispatch, points, and a squash-and-fade `kill()` animation.
+│   │   Functions:
+│   │     - Enemy.constructor(scene, x, y, texture, frame): Adds the enemy sprite and dynamic Arcade body at enemy depth.
+│   │     - Enemy.preUpdate(time, delta): Runs Phaser's `preUpdate` and calls `tick(time, delta)` while `alive` is true.
+│   │     - Enemy.tick(time, delta): Abstract per-frame behaviour hook implemented by subclasses.
+│   │     - Enemy.kill(): Marks the enemy dead, disables collision/gravity, squashes and fades the sprite via tween, and destroys it.
+│   │
+│   ├── Goal.ts
+│   │   Summary: Level exit flagpole entity, bottom-anchored to stand cleanly on the floor tile with a gentle sway tween.
+│   │   Functions:
+│   │     - Goal.constructor(scene, x, y): Places a bottom-anchored static physics image on the tile floor and starts an idle `scaleX` pulse tween.
+│   │
+│   ├── MovingPlatform.ts
+│   │   Summary: Kinematic moving platform that tweens back and forth along `(dx, dy)` tiles; joins `scene.groups.platforms` for player riding.
+│   │   Functions:
+│   │     - MovingPlatform.constructor(scene, x, y, options): Adds the platform to `scene.groups.platforms`, configures its immovable gravity-free body, and creates a yoyo movement tween.
+│   │
+│   ├── Npc.ts
+│   │   Summary: Friendly static-body NPC with a below-feet name label and cycling speech bubbles; supports runtime line replacement (`setLines`).
+│   │   Functions:
+│   │     - Npc.constructor(scene, x, y, options): Creates the static NPC sprite, registers it in `scene.groups.npcs`, adds a name label, and wires cleanup on destroy.
+│   │     - Npc.setLines(lines): Replaces the NPC's dialogue lines (if non-empty) and resets `lineIndex` to `0`.
+│   │     - Npc.talk(time): Displays the next dialogue line in a bubble and advances `lineIndex` if the 1.2 s talk cooldown has passed.
+│   │     - Npc.showBubble(line): Renders a speech bubble above the NPC with pop-in animation and automatic fade-out after 3.6 s.
+│   │
+│   ├── Player.ts
+│   │   Summary: Reference platformer character controller implementing acceleration/deceleration, variable jump height, coyote time, jump buffer, knockback, and animations.
+│   │   Functions:
+│   │     - Player.constructor(scene, x, y, spec): Initializes the sprite, Arcade hitbox from `spec.body`, and plays the idle animation.
+│   │     - Player.direction (getter): Returns horizontal facing (`1` for right, `-1` for left).
+│   │     - Player.isInvulnerable(time): Returns `true` while `time` is earlier than `invulnUntil`.
+│   │     - Player.update(time, delta): Updates coyote/buffer timers, applies horizontal accel/decel, handles grounded/air jumps and early jump cut, updates animations, and blinks when invulnerable.
+│   │     - Player.bounce(strength): Applies an upward stomp velocity and marks jump cut done.
+│   │     - Player.tryAirJump(): Protected hook for subclasses to implement extra air jumps (returns `false` by default).
+│   │     - Player.springBounce(): Launches the player upward at `TUNING.springVelocity` and allows variable jump cut.
+│   │     - Player.hurt(fromX, time): Applies invulnerability window, knockback away from `fromX`, hurt animation, and red tint flash; returns `false` if invulnerable or dead.
+│   │     - Player.kill(): Marks the player dead, disables collision, pops the sprite upward with hurt visuals, and fades it out.
+│   │
+│   ├── Spikes.ts
+│   │   Summary: Static floor hazard entity whose hitbox covers only the lower sharp half of the tile; joins `scene.groups.hazards`.
+│   │   Functions:
+│   │     - Spikes.constructor(scene, x, y): Creates the static spike sprite with a 28x15 lower hitbox and registers it in `scene.groups.hazards`.
+│   │
+│   ├── Spring.ts
+│   │   Summary: Static bounce pad entity with a short cooldown and squash animation; joins `scene.groups.springs`.
+│   │   Functions:
+│   │     - Spring.constructor(scene, x, y): Creates the static spring sprite, sets its hitbox, and registers it in `scene.groups.springs`.
+│   │     - Spring.canTrigger(): Returns `true` when the spring is not currently cooling down.
+│   │     - Spring.trigger(): Activates the cooldown and plays a vertical squash-and-recover tween.
+│   │
+│   └── enemies/
+│       └── Walker.ts
+│           Summary: Basic patrolling enemy that walks horizontally and turns around at walls or platform ledges; joins `scene.groups.enemies`.
+│           Functions:
+│             - Walker.constructor(scene, x, y): Configures hitbox, patrol speed (`62`), starts `walker-walk` animation, and adds the walker to `scene.groups.enemies`.
+│             - Walker.tick(_time, _delta): Reverses direction on wall contact or missing solid ground ahead (`level.isSolidAt`), sets X velocity, and flips the sprite.
+│
+├── levels/
+│   ├── worlds.ts
+│   │   Summary: Registers authored worlds (`WORLDS`) and runtime-generated levels (`runtimeLevels`), and provides level lookup and progression helpers.
+│   │   Functions:
+│   │     - registerLevel(level): Registers or overwrites a runtime `LevelDef` in `runtimeLevels` by `level.id`.
+│   │     - allLevels(): Returns a flat array combining all authored world levels and runtime-registered levels.
+│   │     - getLevel(id): Returns the `LevelDef` matching `id`, or `undefined`.
+│   │     - nextLevel(id): Returns the level immediately following `id` in `allLevels()`, or `undefined`.
+│   │     - levelNumber(id): Returns the 1-based position of `id` in `allLevels()` (or `0` if absent).
+│   │
+│   └── world1/
+│       ├── 1-1.json
+│       │   Summary: Level "1-1" ("First Steps", `meadow` theme) introducing movement, coins, walkers, spikes, a spring, and the goal.
+│       │   Functions: None (JSON level data only).
+│       │
+│       ├── 1-2.json
+│       │   Summary: Level "1-2" ("The Toolkit", `dusk` theme) featuring an NPC (`Keeper`), one-way platforms, walkers, a spring, spikes, and a horizontal moving platform.
+│       │   Functions: None (JSON level data only).
+│       │
+│       └── _template.json
+│           Summary: Minimal starter level template (`id: "1-3"`) ignored by the CLI validator and meant to be copied for new levels.
+│           Functions: None (JSON level template only).
+│
+├── scenes/
+│   ├── BootScene.ts
+│   │   Summary: Houses `BootScene` (loads tuning + creates procedural textures), `PreloadScene` (asset preload hook + animation registration), and `TitleScene` (title screen, controls, and save reset).
+│   │   Functions:
+│   │     - BootScene.constructor(): Registers the scene key `SCENES.BOOT`.
+│   │     - BootScene.create(): Restores tuning overrides from `localStorage`, generates built-in textures, and starts `PreloadScene`.
+│   │     - PreloadScene.constructor(): Registers the scene key `SCENES.PRELOAD`.
+│   │     - PreloadScene.preload(): Extension hook for loading external spritesheets, images, and audio files before game start.
+│   │     - PreloadScene.create(): Registers sprite animations from `PLAYER_SPEC` and transitions to `TitleScene`.
+│   │     - TitleScene.constructor(): Registers the scene key `SCENES.TITLE`.
+│   │     - TitleScene.create(): Draws the backdrop, `DECODIFY` logo, bouncing hero sprite, control hints, and binds start (`ENTER`/`SPACE`/tap) and reset (`R`) keys.
+│   │     - TitleScene.play(): Transitions to `LevelSelectScene`.
+│   │     - TitleScene.resetProgress(): Implements a two-press `R` confirmation to erase saved progress via `save.reset()`.
+│   │
+│   ├── GameScene.ts
+│   │   Summary: Core gameplay scene that builds the level via `LevelManager`, spawns the player, runs the update loop, and resolves collisions, scoring, death, pause, and completion.
+│   │   Functions:
+│   │     - GameScene.constructor(): Registers the scene key `SCENES.GAME`.
+│   │     - GameScene.create(data): Resolves `LevelDef`, builds world groups/tiles/player/camera/collisions, launches `HudScene`, emits `level:started`, and binds keys.
+│   │     - GameScene.update(time, delta): Syncs world gravity with `TUNING.gravity`, updates the player, carries platform riders, and kills the player on pit fall.
+│   │     - GameScene.setupCamera(): Configures camera bounds, smooth follow with deadzone, and a fade-in transition.
+│   │     - GameScene.setupCollisions(): Wires Arcade colliders and overlaps across player, tiles, moving platforms, coins, enemies, hazards, springs, NPCs, and goal.
+│   │     - GameScene.bindKeys(): Binds `ESC`/`P` to pause, `R` to restart, and `~` (backtick) to toggle `TuningPanel`.
+│   │     - GameScene.handleCoin(coin): Collects the coin, updates `gameState`, and triggers a gold particle burst.
+│   │     - GameScene.handleEnemy(enemy): Resolves overlap as either a downward stomp (kills enemy, bounces player, adds score, shakes camera) or player hit/game over.
+│   │     - GameScene.handleSpring(spring): Triggers the spring and launches the player upward when not already rising quickly.
+│   │     - GameScene.killPlayer(): Triggers player death, deducts a life, shakes the camera, and restarts the level or triggers game over.
+│   │     - GameScene.gameOver(): Schedules `finishRun('gameover')` after a brief delay.
+│   │     - GameScene.completeLevel(): Disables player movement, records level bests, unlocks the next level, emits `level:complete`, plays effects, and finishes the run.
+│   │     - GameScene.finishRun(outcome): Stops `HudScene` and starts `ResultScene` with the final `RunResult`.
+│   │     - GameScene.pauseGame(): Pauses `GameScene` and launches `PauseScene`.
+│   │     - GameScene.carryRiders(): Tracks each moving platform's frame-to-frame delta and moves the player with the platform when standing on it.
+│   │     - GameScene.burst(x, y, tint, quantity): Spawns a short-lived particle burst at `(x, y)` and destroys the emitter after completion.
+│   │
+│   ├── HudScene.ts
+│   │   Summary: Parallel overlay HUD scene displaying coins, score, level title, lives, pause button, hint toasts, and optional touch controls while listening solely to `bus` events.
+│   │   Functions:
+│   │     - HudScene.constructor(): Registers the scene key `SCENES.HUD`.
+│   │     - HudScene.create(data): Builds the top HUD bar, toast text, optional `TouchControls` on coarse pointers, and subscribes to `EventBus` updates with shutdown cleanup.
+│   │     - HudScene.refreshStats(): Updates HUD coin, score, and heart display strings from `gameState`.
+│   │     - HudScene.showToast(text): Tweens a toast/hint message in near the bottom of the screen and fades it out after 4.2 s.
+│   │     - HudScene.pauseGame(): Pauses `GameScene` and launches `PauseScene` when the HUD pause button is clicked.
+│   │
+│   ├── LevelSelectScene.ts
+│   │   Summary: Displays worlds and level cards with unlock state and personal bests, supporting keyboard, pointer, `1-9` quick play, and the `U` judge unlock-all shortcut.
+│   │   Functions:
+│   │     - LevelSelectScene.constructor(): Registers the scene key `SCENES.LEVEL_SELECT`.
+│   │     - LevelSelectScene.create(): Renders the backdrop, world titles, and level cards, and binds navigation, `U` unlock-all, `1-9` quick-start, and `ESC` back keys.
+│   │     - LevelSelectScene.createCard(world, level, localIndex, y): Creates an interactive card displaying level ID, name, best stats, and `PLAY`/`LOCKED` badge.
+│   │     - LevelSelectScene.select(index): Highlights the card at `index` (wrapping around) with active border and fill colours.
+│   │     - LevelSelectScene.move(delta): Shifts the selected card index by `delta`.
+│   │     - LevelSelectScene.startSelected(): Shakes the camera if locked, otherwise calls `gameState.startRun` and launches `GameScene`.
+│   │
+│   ├── PauseScene.ts
+│   │   Summary: Modal pause overlay scene running above the paused `GameScene` with Resume, Restart, and Quit actions.
+│   │   Functions:
+│   │     - PauseScene.constructor(): Registers the scene key `SCENES.PAUSE`.
+│   │     - PauseScene.create(data): Clears transient input, renders dimmed backdrop, title, `Button` controls, and binds `ESC`, `P`, `R`, and `Q` shortcuts.
+│   │     - PauseScene.resume(): Resumes `GameScene` and stops `PauseScene`.
+│   │     - PauseScene.restart(): Stops pause, HUD, and game scenes, then restarts `GameScene` with the current `levelId`.
+│   │     - PauseScene.quit(): Stops pause, HUD, and game scenes, then returns to `LevelSelectScene`.
+│   │
+│   └── ResultScene.ts
+│       Summary: End-of-run scene displayed on level completion or game over, showing run stats, saved bests, and navigation to the next level, retry, or level select.
+│       Functions:
+│         - ResultScene.constructor(): Registers the scene key `SCENES.RESULT`.
+│         - ResultScene.create(data): Renders outcome header, stats, best record, contextual action buttons, and keyboard shortcuts (`ENTER`, `ESC`, `R`).
+│         - ResultScene.startNext(levelId): Preserves run lives/score via `gameState.startLevel` and starts the next level in `GameScene`.
+│         - ResultScene.retry(): Resets the run via `gameState.startRun` and restarts the current level in `GameScene`.
+│         - ResultScene.toSelect(): Clears any lingering toast, resets `gameState`, and transitions to `LevelSelectScene`.
+│
+├── systems/
+│   ├── GameState.ts
+│   │   Summary: Singleton (`gameState`) holding cross-restart run state (lives, total coins, per-level coins, score, and current level ID) and emitting HUD events.
+│   │   Functions:
+│   │     - GameState.startRun(levelId): Resets lives (3), coins (0), and score (0), then initializes the run for `levelId`.
+│   │     - GameState.startLevel(levelId): Sets `currentLevelId` and resets `levelCoins` while preserving lives and score.
+│   │     - GameState.addCoin(): Increments `coins` and `levelCoins`, awards 10 points, and emits `coins:changed`.
+│   │     - GameState.addScore(points): Adds `points` to `score` and emits `score:changed`.
+│   │     - GameState.loseLife(): Decrements `lives` (minimum 0), emits `lives:changed`, and returns whether any lives remain.
+│   │     - GameState.reset(): Resets all run state fields back to initial defaults.
+│   │
+│   ├── InputManager.ts
+│   │   Summary: Unified input singleton (`input`) abstracting keyboard and touch controls into movement (`left`, `right`, `down`) and edge-triggered/held jump intents.
+│   │   Functions:
+│   │     - InputManager.constructor(): Attaches `keydown`, `keyup`, and `blur` listeners on `window` when available.
+│   │     - InputManager.onKeyDown: Captures movement/jump keys, prevents default browser actions, ignores repeats, and queues jumps.
+│   │     - InputManager.onKeyUp: Removes released keys from the held key set.
+│   │     - InputManager.onBlur: Clears all held keys and touch states when the window loses focus.
+│   │     - InputManager.left (getter): True if touch left or `ArrowLeft`/`KeyA` is active.
+│   │     - InputManager.right (getter): True if touch right or `ArrowRight`/`KeyD` is active.
+│   │     - InputManager.down (getter): True if `ArrowDown`/`KeyS` is held.
+│   │     - InputManager.jumpHeld (getter): True if touch jump or any jump key (`Space`, `KeyZ`, `KeyW`, `ArrowUp`) is held.
+│   │     - InputManager.consumeJump(): Returns `true` once for a queued jump press and clears `jumpQueued`.
+│   │     - InputManager.setTouch(action, down): Updates touch button state and queues a jump when `'jump'` is pressed.
+│   │     - InputManager.clearTransient(): Resets `jumpQueued` so held presses don't leak across scene transitions.
+│   │     - InputManager.destroy(): Detaches window keyboard and blur event listeners.
+│   │
+│   ├── LevelManager.ts
+│   │   Summary: Builds a playable Phaser world from a `LevelDef`: places tile sprites, merges contiguous solid/one-way physics bodies, spawns entities via `Registry`, and exposes spatial queries.
+│   │   Functions:
+│   │     - LevelManager.constructor(scene, def): Computes level tile/pixel dimensions and initializes `solids` and `oneways` static groups.
+│   │     - LevelManager.build(): Draws tiles, builds merged static bodies, spawns objects, and sets Arcade world bounds.
+│   │     - LevelManager.tileToWorld(tx, ty): Converts tile coordinates to pixel coordinates at the tile's centre.
+│   │     - LevelManager.isSolidAt(px, py): Returns `true` if the tile at pixel position `(px, py)` is solid (used for enemy ledge detection).
+│   │     - LevelManager.kindAt(x, y): Resolves the `TileKind` at grid position `(x, y)` in `def.map`, or `null`.
+│   │     - LevelManager.buildTiles(): Renders grass/dirt/one-way images and spawns `Spikes` and `Spring` instances from the ASCII map.
+│   │     - LevelManager.buildBodies(): Iterates rows to build merged static collision bodies for solid and one-way tiles.
+│   │     - LevelManager.buildRunsInRow(y, kind, oneWay): Merges contiguous horizontal runs of `kind` into single static rectangle bodies (top-only collision for one-way).
+│   │     - LevelManager.spawnObjects(): Converts object tile coordinates to pixels, creates entities via `createEntity`, and captures `goal`.
+│   │
+│   └── SaveManager.ts
+│       Summary: Versioned `localStorage` persistence manager (`save`) storing unlocked level IDs and per-level personal bests (`coins`, `score`), with a testable `StorageLike` interface.
+│       Functions:
+│         - defaultSave(): Returns a fresh v1 `SaveData` object with `'1-1'` unlocked and empty `best`.
+│         - detectStorage(): Safely detects and returns `localStorage` in browser environments, or `null` in Node/restricted contexts.
+│         - SaveManager.constructor(storage): Stores the storage adapter and loads persisted save data.
+│         - SaveManager.load(): Reads and parses `SAVE_KEY` from storage, falling back to `defaultSave()` on error.
+│         - SaveManager.migrate(raw): Validates v1 save structure and ensures default unlocked levels remain unlocked.
+│         - SaveManager.persist(): Serializes `data` to `SAVE_KEY` while silently ignoring storage quota/privacy errors.
+│         - SaveManager.snapshot (getter): Returns a defensive shallow copy of the current `SaveData`.
+│         - SaveManager.isUnlocked(levelId): Returns `true` if `levelId` is in the unlocked list.
+│         - SaveManager.unlock(levelId): Adds `levelId` to unlocked levels and persists if newly unlocked.
+│         - SaveManager.unlockAll(levelIds): Unlocks every ID in `levelIds` and persists once if any were added.
+│         - SaveManager.bestFor(levelId): Returns the `BestEntry` for `levelId`, or `undefined`.
+│         - SaveManager.recordBest(levelId, entry): Stores the element-wise maximum of previous and new coins/score for `levelId` and persists.
+│         - SaveManager.reset(): Restores `defaultSave()` and persists it.
+│
+├── ui/
+│   ├── Button.ts
+│   │   Summary: Reusable interactive UI menu button container with primary/secondary colour variants and pointer/selection state feedback.
+│   │   Functions:
+│   │     - Button.constructor(scene, x, y, label, options): Builds the rounded/stroked rectangle, centred label, and hover/click handlers.
+│   │     - Button.setSelected(selected): Applies highlighted fill and stroke styling when `selected` is true.
+│   │
+│   ├── TouchControls.ts
+│   │   Summary: Fixed HUD virtual buttons (`left`, `right`, `jump`) shown on coarse-pointer devices, forwarding presses directly to `InputManager`.
+│   │   Functions:
+│   │     - TouchControls.constructor(scene): Registers extra pointers and builds the left, right, and jump on-screen buttons.
+│   │     - TouchControls.makeButton(x, y, radius, glyph, action): Creates a circular HUD button wired to `input.setTouch(action, down)` with opacity feedback.
+│   │     - TouchControls.destroy(): Clears all touch input flags and destroys the button game objects.
+│   │
+│   └── TuningPanel.ts
+│       Summary: In-game live physics tuning overlay toggled with `~`, allowing real-time adjustment, clamping, persistence, and reset of `TUNING` values.
+│       Functions:
+│         - TuningPanel.constructor(scene): Creates the hidden overlay container/text and binds the keyboard listener for panel controls.
+│         - TuningPanel.toggle(): Flips visibility, refreshes text when opened, and returns the new `isOpen` state.
+│         - TuningPanel.isOpen (getter): Returns whether the panel is currently open.
+│         - TuningPanel.destroy(): Detaches the keyboard listener and destroys the panel container.
+│         - TuningPanel.onKey: Handles `[` / `]` selection, `-` / `=` clamped adjustment (persisting and emitting `tuning:changed`), and `0` reset.
+│         - TuningPanel.refresh(): Formats all `TUNING_KEYS` with current values and active cursor into the panel display string.
+│
+└── utils/
+    ├── math.ts
+    │   Summary: Pure, Phaser-free math and deterministic PRNG utilities used by player physics, level coordinates, and texture generation.
+    │   Functions:
+    │     - approach(value, target, maxDelta): Moves `value` toward `target` by at most `maxDelta` without overshooting.
+    │     - clamp(value, min, max): Clamps `value` between `min` and `max` inclusive.
+    │     - signOrZero(value): Returns `1`, `-1`, or `0` based on the sign of `value`.
+    │     - tileCenter(tile, tileSize): Returns the pixel coordinate at the centre of `tile`.
+    │     - seededRandom(seed): Returns a deterministic LCG pseudo-random generator yielding floats in `[0, 1]`.
+    │
+    └── validateLevel.ts
+        Summary: Structural validator for `LevelDef` objects shared by the CLI (`npm run validate`), unit tests, and optional AI level generation.
+        Functions:
+          - isRecord(value): Type guard checking that `value` is a non-null, non-array object.
+          - isFiniteNumber(value): Type guard checking that `value` is a finite `number`.
+          - validateLevel(raw, source): Validates level metadata, rectangular map bounds, legend keys/kinds, unknown map characters, `playerStart` bounds/solidity, objects, and goal count, returning `{ errors, warnings }`.
+          - assertValidLevel(raw, source): Calls `validateLevel` and throws an `Error` with formatted messages if any errors exist.
