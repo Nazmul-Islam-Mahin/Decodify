@@ -1,3 +1,4 @@
+
 # Decodify: Decode December Online Preliminary Starter
 
 Decodify is a 2D Phaser 3 + TypeScript platformer starter kit for the **Decode December: Online Preliminary Hackathon** (5 hours, top 50 teams qualify for the Onsite Final).
@@ -140,3 +141,6 @@ Run `npm run check` before submitting. It verifies that the `Decodify` name is i
 ## Note for organizers and judges
 
 Read [docs/Decodify_Problem_Statement.pdf](docs/Decodify_Problem_Statement.pdf) and [docs/CHALLENGES.md](docs/CHALLENGES.md) before kickoff. On Level Select, press **`U`** to unlock every level in a team's build immediately so you can reach custom levels in seconds.
+
+# Decodify
+
